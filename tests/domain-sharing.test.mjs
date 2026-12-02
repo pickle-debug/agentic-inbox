@@ -103,11 +103,17 @@ try {
 	assert.equal((await request('/api/v1/shares', {...readOpt, method: 'HEAD'})).status, 403);
 	assert.equal((await request('/api/v1/shares', {...readOpt, method: 'POST', body: {scope: 'domain', target: 'new.net', permission: 'manage', label: 'Denied', days: 1}})).status, 403);
 	const link = await request(`/?domain=zaku.net&token=${read.token}`);
-	assert.equal(link.status, 303); assert.equal(link.headers.get('location'), '/?domain=zaku.net');
+	// A page that navigates itself, not a 303: a link clicked in webmail arrives cross-site, and a redirect would drop the Strict cookie.
+	assert.equal(link.status, 200); assert.equal(link.headers.get('location'), null);
+	const linkPage = await link.text();
+	assert.match(linkPage, /location\.replace\("\/\?domain=zaku\.net"\)/); assert.ok(!linkPage.includes(read.token), 'the page must not repeat the secret');
 	assert.equal(link.headers.get('referrer-policy'), 'no-referrer'); assert.equal(link.headers.get('cache-control'), 'no-store');
 	const cookie = link.headers.get('set-cookie').split(';')[0];
 	assert.match(link.headers.get('set-cookie'), /HttpOnly/); assert.match(link.headers.get('set-cookie'), /Secure/); assert.match(link.headers.get('set-cookie'), /SameSite=Strict/);
-	assert.equal((await json('/auth/session', {cookie})).permission, 'read');
+	// The browser session ends with the key (7 days here), not after 8 hours.
+	const linkSession = await json('/auth/session', {cookie});
+	assert.equal(linkSession.permission, 'read'); assert.equal(linkSession.expires, read.expires, 'share session ends exactly when its key expires');
+	assert.ok(Math.abs(Number(link.headers.get('set-cookie').match(/Max-Age=(\d+)/i)[1]) - (read.expires - Date.now()) / 1000) < 60, 'cookie lives as long as the key');
 	assert.equal((await request(`/?domain=new.net&token=${read.token}`)).status, 401);
 	assert.equal((await request(`/?mailbox=hr%40zaku.net&token=${read.token}`)).status, 401);
 	assert.equal((await request('/api/v1/mailboxes', {key: 'a'.repeat(64)})).status, 401);
@@ -119,7 +125,7 @@ try {
 	assert.deepEqual((await json('/api/v1/mailboxes?summary=true', {key: single.token})).map(m => m.email), ['hr@zaku.net'], 'mailbox shares cannot read sibling notification metadata');
 	assert.equal((await request(mailbox('jobs@zaku.net'), {key: single.token})).status, 403);
 	const singleLink = await request(`/?mailbox=hr%40zaku.net&token=${single.token}`);
-	assert.equal(singleLink.status, 303); assert.equal(singleLink.headers.get('location'), '/mailbox/hr%40zaku.net/emails/inbox');
+	assert.equal(singleLink.status, 200); assert.match(await singleLink.text(), /location\.replace\("\/mailbox\/hr%40zaku\.net\/emails\/inbox"\)/);
 	const write = await share('domain', 'zaku.net', 'write');
 	const writeOpt = {key: write.token};
 	const draftResponse = await request(mailbox('hr@zaku.net') + '/drafts', {...writeOpt, method: 'POST', body: {body: 'Draft body', subject: 'Draft'}});
@@ -168,5 +174,5 @@ try {
 	assert.deepEqual((await json('/api/v1/config', {key: empty.token})).domains, ['empty.net']);
 	assert.equal((await request('/api/v1/shares', {method: 'POST', body: {scope: 'domain', target: 'unknown.net', permission: 'read', label: 'Unknown', days: 1}})).status, 400);
 	assert.equal((await request(mailbox('jobs@zaku.net') + '/drafts', {key: empty.token, method: 'POST', headers: {Origin: 'https://evil.example.test'}, body: {body: 'Denied'}})).status, 403);
-	console.log('PASS: app-managed domains/all reception, first-mail/concurrent provisioning, exact envelope routing, empty groups, preserved settings, address restrictions, hashed scoped keys, permission matrix, domain/mailbox isolation, URL-to-secure-session exchange, expiry, revocation, no admin/AI/MCP escalation, deleted-mailbox protection, old-key revocation, and an Inbox badge index (no per-mailbox polling, immediate updates, ordered concurrent deliveries, renames, backfill and outage retry). No external email or network.');
+	console.log('PASS: app-managed domains/all reception, first-mail/concurrent provisioning, exact envelope routing, empty groups, preserved settings, address restrictions, hashed scoped keys, permission matrix, domain/mailbox isolation, URL-to-secure-session exchange lasting as long as its key, expiry, revocation, no admin/AI/MCP escalation, deleted-mailbox protection, old-key revocation, and an Inbox badge index (no per-mailbox polling, immediate updates, ordered concurrent deliveries, renames, backfill and outage retry). No external email or network.');
 } finally { await mf?.dispose(); await rm(dir, {recursive: true, force: true}); }

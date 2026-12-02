@@ -30,7 +30,7 @@
 
 Git 推送只会在已连接 Workers 自动构建部署时发布代码，不会修改 Zero Trust Access 的应用、路径或策略。使用 `workers.dev` one-click Access 时，需要先在你的控制台确认能否将保护范围改成上述路径；如果不能，可绑定**一个**自定义域名并为该域名配置路径应用，用户仍只使用一个网址。
 
-管理员会话使用 HttpOnly、Secure、SameSite=Strict cookie，最多 8 小时且不会晚于用于登录的 Access 令牌到期。退出会撤销应用会话并跳到 Cloudflare Access 的退出地址；管理员政策变化不会主动撤销已经签发的应用会话，其最晚在上述到期时间失效。管理员与邮箱账号切换时，原应用会话会撤销，身份不会因残留 cookie 自动提升。
+管理员会话使用 HttpOnly、Secure、SameSite=Strict cookie，固定 30 天，不随 Access 令牌到期结束；Access 令牌只需在登录那一刻有效。`/auth/admin/session` 验证通过后返回一个立即跳转到 `/` 的页面，而不是 302：Access 是经跨站跳转链回到这里的，浏览器在这条链上不会发送刚写入的 Strict cookie，302 会落到 `/login`，要再点一次「管理员登录」。退出会撤销应用会话并跳到 Cloudflare Access 的退出地址；管理员政策变化不会主动撤销已经签发的应用会话，从 Access 移除的管理员最长 30 天后才失效。管理员与邮箱账号切换时，原应用会话会撤销，身份不会因残留 cookie 自动提升。
 
 管理员会话可访问 MCP，但外部 MCP 客户端不会自动继承浏览器 cookie。现有通过 Access assertion 认证的客户端仍支持；若需要让其走 Access 登录，需单独配置对应的 MCP 保护路径和匹配的应用 AUD。
 
@@ -56,7 +56,7 @@ Git 推送只会在已连接 Workers 自动构建部署时发布代码，不会�
 
 应用会话仅在服务端存储令牌摘要。管理员会话与普通邮箱会话具有独立角色，普通邮箱密码的重置和停用不会授予管理员权限。
 
-密码使用 scrypt（N=16384, r=8, p=5）和独立随机盐存储在 AUTH 中；邮箱配置/API 不包含密码摘要。会话有效期 8 小时，浏览器使用 HttpOnly、Secure、SameSite=Strict cookie，服务端只存储会话令牌摘要。
+密码使用 scrypt（N=16384, r=8, p=5）和独立随机盐存储在 AUTH 中；邮箱配置/API 不包含密码摘要。邮箱密码登录的会话有效期 8 小时（管理员会话 30 天，见上文），浏览器使用 HttpOnly、Secure、SameSite=Strict cookie，服务端只存储会话令牌摘要。
 
 每个邮箱每 15 分钟最多 10 次登录尝试，每个来源 IP 最多 50 次；超过后等待窗口结束。应用内管理密码，无需额外登录服务或邮件验证码服务。对外开放前确认 Worker 计划的 CPU 限额可以承载 scrypt；本地运行时兼容性已测试，线上负载和 CPU 配额需在目标计划确认。大量用户时可按邮箱拆分认证存储，并在 Cloudflare 配置额外的入口限速。
 

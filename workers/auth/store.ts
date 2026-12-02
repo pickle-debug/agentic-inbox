@@ -6,7 +6,10 @@ import { shareInputSchema, type ShareInfo, type Identity } from "../../shared/ac
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const derive = (password: string, salt: string) => scryptSync(password, salt, 32, { N: 16384, r: 8, p: 5, maxmem: 32 * 1024 * 1024 });
+// 邮箱密码登录的会话：8 小时。分享链接的会话和凭证同时到期，见 shareSession。
 const SESSION_MS = 8 * 60 * 60 * 1000;
+// 管理员会话（通过 Cloudflare Access 登录）：固定 30 天，不随 Access 令牌到期结束。
+const ADMIN_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 
 // ponytail: one small-team auth store; shard by mailbox if authentication traffic grows.
 export class AuthStore extends DurableObject<Env> {
@@ -112,16 +115,18 @@ export class AuthStore extends DurableObject<Env> {
 		const identity = this.shareIdentity(token);
 		if (!identity || identity.role !== "share" || identity.scope !== scope || identity.target !== target) return null;
 		const session = randomBytes(32).toString("hex");
-		// 浏览器持有独立的短期会话；授权范围只取数据库，不能信任 URL 声称的权限。
-		const expires = Math.min(identity.expires, Date.now() + SESSION_MS);
+		// 浏览器持有独立会话，和凭证同时到期（即创建分享时选的天数）；撤销和过期仍由 session() 每次关联凭证校验。
+		// 授权范围只取数据库，不能信任 URL 声称的权限。
+		const expires = identity.expires;
 		this.ctx.storage.sql.exec("DELETE FROM share_sessions WHERE expires <= ?", Date.now());
 		this.ctx.storage.sql.exec("INSERT INTO share_sessions VALUES (?, ?, ?)", hash(session), identity.keyId, expires);
 		return {token: session, maxAge: Math.floor((expires - Date.now()) / 1000)};
 	}
 	adminSession(email: string, accessExpires: number) {
-		const expires = Math.min(accessExpires, Date.now() + SESSION_MS);
-		const maxAge = Math.floor((expires - Date.now()) / 1000);
-		if (!email || !Number.isFinite(expires) || maxAge <= 0) throw new Error("Expired Access identity");
+		// The Access token only has to be valid at sign-in.
+		if (!email || !Number.isFinite(accessExpires) || accessExpires <= Date.now()) throw new Error("Expired Access identity");
+		const expires = Date.now() + ADMIN_SESSION_MS;
+		const maxAge = ADMIN_SESSION_MS / 1000;
 		this.ctx.storage.sql.exec("DELETE FROM sessions WHERE expires <= ?", Date.now());
 		const token = randomBytes(32).toString("hex");
 		this.ctx.storage.sql.exec("INSERT INTO sessions VALUES (?, ?, ?, ?)", hash(token), email, expires, "admin");

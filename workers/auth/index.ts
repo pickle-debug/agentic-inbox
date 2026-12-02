@@ -15,6 +15,16 @@ const setSessionCookie = (c: Context<AuthContext>, result: { token: string; maxA
 const tokenFrom = (c: Parameters<typeof getCookie>[0]) => getCookie(c, cookieName(c.req.url));
 const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
+// Access sign-in (from the team domain) and share links clicked in webmail or on another site
+// arrive through a cross-site redirect chain, and the browser withholds the new SameSite=Strict
+// cookie on every hop of it: a 302/303 into the app would land on /login. A navigation started
+// by this page is same-site and sends the cookie; location.replace also drops a token URL from history.
+function enterPage(path: string) {
+	const href = path.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+	const js = JSON.stringify(path).replace(/</g, "\\u003c");
+	return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url=${href}"><title>Agentic Inbox</title><script>location.replace(${js})</script><a href="${href}">进入邮箱 / Open inbox</a>`;
+}
+
 function adminOrigin(env: Env) {
 	if (!env.ADMIN_ORIGIN) return null;
 	const url = new URL(env.ADMIN_ORIGIN);
@@ -51,7 +61,7 @@ export function authentication(development = false) {
 		c.header("Referrer-Policy", "no-referrer");
 		const path = c.req.path;
 		// Exchange URL capabilities before rendering HTML, loading assets, or considering
-		// an existing admin session. Redirect contains no secret. Never log the URL.
+		// an existing admin session. The returned page contains no secret. Never log the URL.
 		if (path === "/" && c.req.method === "GET" && c.req.query("token") !== undefined) {
 			const scope = c.req.query("mailbox") ? "mailbox" : "domain";
 			const target = (c.req.query(scope) || "").trim().toLowerCase();
@@ -59,7 +69,7 @@ export function authentication(development = false) {
 			if (!result) return c.json({error: "分享链接无效、已过期或已撤销。"}, 401);
 			await revokeSession(c);
 			setSessionCookie(c, result);
-			return c.redirect(scope === "mailbox" ? `/mailbox/${encodeURIComponent(target)}/emails/inbox` : `/?domain=${encodeURIComponent(target)}`, 303);
+			return c.html(enterPage(scope === "mailbox" ? `/mailbox/${encodeURIComponent(target)}/emails/inbox` : `/?domain=${encodeURIComponent(target)}`));
 		}
 		const origin = new URL(c.req.url).origin;
 		const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
@@ -110,7 +120,7 @@ authRoutes.get("/auth/admin/session", async (c) => {
 	if (!identity) return c.json({ error: "管理员入口未通过 Cloudflare Access 验证，请检查该路径的 Access 配置。" }, 403);
 	await revokeSession(c);
 	setSessionCookie(c, await authStore(c.env).adminSession(identity.email, identity.expires));
-	return c.redirect("/");
+	return c.html(enterPage("/"));
 });
 
 authRoutes.post("/auth/login", async (c) => {

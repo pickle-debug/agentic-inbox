@@ -28,6 +28,8 @@ try {
  assert.equal((await request(cleanupPath + '/login', { method: 'PUT', body: { password } })).status, 200);
  const cleanupLogin = await request('/auth/login', { method: 'POST', body: { email: cleanupEmail, password } });
  const cleanupCookie = cleanupLogin.headers.get('set-cookie').split(';')[0];
+ // Password sessions stay at 8 hours; only administrator sessions last 30 days.
+ assert.equal(Number(cleanupLogin.headers.get('set-cookie').match(/Max-Age=(\d+)/i)[1]), 8 * 3600);
  const cleanupAgents = await mf.getDurableObjectNamespace('EMAIL_AGENT');
  const cleanupAgent = cleanupAgents.get(cleanupAgents.idFromName(cleanupEmail));
  await cleanupAgent.setDisconnectFailure(true);
@@ -154,13 +156,18 @@ try {
  }
  assert.equal((await mf.dispatchFetch('https://public.example.test/auth/admin/session', { headers: { 'cf-access-jwt-assertion': assertion } })).status, 403);
  const callback = await request('/auth/admin/session', { headers: { 'cf-access-jwt-assertion': assertion } });
- assert.equal(callback.status, 302);
- assert.equal(callback.headers.get('location'), '/');
+ // Not a 302: Access arrives through a cross-site redirect chain that would withhold the Strict cookie.
+ assert.equal(callback.status, 200);
+ assert.equal(callback.headers.get('location'), null);
+ assert.match(callback.headers.get('content-type'), /text\/html/);
+ assert.equal(callback.headers.get('cache-control'), 'no-store');
+ assert.match(await callback.text(), /<meta http-equiv="refresh" content="0;url=\/">/);
  const adminCookie = callback.headers.get('set-cookie').split(';')[0];
  assert.match(callback.headers.get('set-cookie'), /HttpOnly/i);
  assert.match(callback.headers.get('set-cookie'), /Secure/i);
  assert.match(callback.headers.get('set-cookie'), /SameSite=Strict/i);
- assert.ok(Number(callback.headers.get('set-cookie').match(/Max-Age=(\d+)/i)[1]) <= 300);
+ // 30 days, although this Access token expires in 5 minutes.
+ assert.equal(Number(callback.headers.get('set-cookie').match(/Max-Age=(\d+)/i)[1]), 30 * 86400);
  const adminIdentity = await (await request('/auth/session', { cookie: adminCookie })).json();
  assert.equal(adminIdentity.role, 'admin');
  assert.equal(adminIdentity.email, 'admin@example.net');
@@ -191,14 +198,14 @@ try {
  assert.equal((await (await request('/auth/session', { cookie: memberCookie })).json()).role, 'mailbox');
  assert.equal((await request('/auth/admin/session', { cookie: memberCookie })).status, 403);
  const switchBack = await request('/auth/admin/session', { cookie: memberCookie, headers: { 'cf-access-jwt-assertion': assertion } });
- assert.equal(switchBack.status, 302);
+ assert.equal(switchBack.status, 200);
  assert.equal((await request('/auth/session', { cookie: memberCookie })).status, 401);
 
  // Existing three-column session tables upgrade with mailbox-only privileges.
  const currentAuth = await mf.getDurableObjectNamespace('AUTH');
  const currentStore = currentAuth.get(currentAuth.idFromName('auth'));
- const capped = await currentStore.adminSession('admin@example.net', Date.now() + 24 * 3600_000);
- assert.ok(capped.maxAge <= 8 * 3600);
+ const longAdmin = await currentStore.adminSession('admin@example.net', Date.now() + 60_000);
+ assert.equal(longAdmin.maxAge, 30 * 86400);
  await assert.rejects(currentStore.adminSession('admin@example.net', Date.now() - 1));
  const legacyToken = 'a'.repeat(64);
  await currentStore.seedLegacySession(legacyToken);
@@ -211,5 +218,5 @@ try {
  assert.equal((await request('/api/v1/mailboxes/contact@example.com', { cookie: '__Host-inbox_session=' + legacyToken })).status, 403);
  const afterMigration = await upgradedStore.adminSession('admin@example.net', Date.now() + 60_000);
  assert.equal((await upgradedStore.session(afterMigration.token)).role, 'admin');
- console.log('PASS: self-service password change, shared throttling, session/socket revocation, legacy-session migration, single-origin admin exchange, expiry cap, role switching, admin logout and agent revocation, password login, CSRF, mailbox isolation, attachments, admin-only controls, MCP denial, agent scoping, reset/socket revocation, logout, disable, rate limit.');
+ console.log('PASS: self-service password change, shared throttling, session/socket revocation, legacy-session migration, single-origin admin exchange, 30-day admin session, 8-hour password session, role switching, admin logout and agent revocation, password login, CSRF, mailbox isolation, attachments, admin-only controls, MCP denial, agent scoping, reset/socket revocation, logout, disable, rate limit.');
 } finally { await mf.dispose(); await rm(dir, { recursive: true, force: true }); }
